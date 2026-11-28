@@ -12,7 +12,10 @@ export function getSupabaseConfig(): { url: string; anonKey: string } {
   const localKey = localStorage.getItem(STORAGE_KEYS.SUPABASE_ANON_KEY)?.trim() || '';
 
   const envUrl = (import.meta.env.VITE_SUPABASE_URL as string)?.trim() || '';
-  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string)?.trim() || '';
+  const envKey =
+    (import.meta.env.VITE_SUPABASE_ANON_KEY as string)?.trim() ||
+    (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string)?.trim() ||
+    '';
 
   return {
     url: localUrl || envUrl,

@@ -190,3 +190,13 @@ create policy "Users manage own field logs" on public.field_logs
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
 create index if not exists idx_field_logs_user_date on public.field_logs (user_id, date);
+
+-- 10. API Access Grants (Ensures anon and authenticated roles can query tables subject to RLS)
+grant usage on schema public to postgres, anon, authenticated, service_role;
+grant all on all tables in schema public to postgres, anon, authenticated, service_role;
+grant all on all routines in schema public to postgres, anon, authenticated, service_role;
+grant all on all sequences in schema public to postgres, anon, authenticated, service_role;
+
+alter default privileges in schema public grant all on tables to postgres, anon, authenticated, service_role;
+alter default privileges in schema public grant all on routines to postgres, anon, authenticated, service_role;
+alter default privileges in schema public grant all on sequences to postgres, anon, authenticated, service_role;
