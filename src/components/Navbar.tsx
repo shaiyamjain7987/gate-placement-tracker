@@ -14,6 +14,8 @@ import {
   LogOut,
   User,
   ShieldCheck,
+  Cloud,
+  CloudCheck,
 } from 'lucide-react';
 import { UserProfile } from '../types';
 import { exportBackupJSON, importBackupJSON } from '../utils/storage';
@@ -32,6 +34,9 @@ interface NavbarProps {
   user: UserProfile | null;
   onOpenAuth: () => void;
   onLogout: () => void;
+  isSupabaseReady?: boolean;
+  onSyncCloud?: () => Promise<void>;
+  isSyncing?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -48,6 +53,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   user,
   onOpenAuth,
   onLogout,
+  isSupabaseReady = false,
+  onSyncCloud,
+  isSyncing = false,
 }) => {
   const [isBackupMenuOpen, setIsBackupMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
@@ -220,6 +228,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{user.email}</div>
                     </div>
 
+                    {isSupabaseReady && onSyncCloud && (
+                      <button
+                        onClick={() => {
+                          onSyncCloud();
+                        }}
+                        disabled={isSyncing}
+                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-left transition-colors font-medium text-emerald-700 dark:text-emerald-400 cursor-pointer mb-1"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Cloud className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                          <span>{isSyncing ? 'Syncing...' : 'Sync with Supabase'}</span>
+                        </div>
+                        <span className="text-[10px] bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 px-1.5 py-0.5 rounded font-bold">
+                          PostgreSQL
+                        </span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => {
                         setIsUserMenuOpen(false);
@@ -228,7 +254,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors font-medium"
                     >
                       <User className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>View Profile & Settings</span>
+                      <span>View Profile & DB Settings</span>
                     </button>
 
                     <div className="h-px bg-slate-200 dark:bg-slate-800 my-1" />

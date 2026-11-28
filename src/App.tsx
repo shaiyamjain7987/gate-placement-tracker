@@ -35,6 +35,15 @@ import {
   saveUserProfile,
   clearUserProfile,
 } from './utils/auth';
+import {
+  isSupabaseConfigured,
+  subscribeToSupabaseAuth,
+  supabaseSignOut,
+} from './services/supabase';
+import {
+  uploadUserDataToCloud,
+  downloadUserDataFromCloud,
+} from './services/cloudSync';
 import { getTodayStr, calculateStudyStats } from './utils/dateUtils';
 import { playChimeSound, playPingSound } from './utils/audio';
 import confetti from 'canvas-confetti';
@@ -111,6 +120,92 @@ export function App() {
   // User Authentication State
   const [user, setUser] = useState<UserProfile | null>(loadUserProfile);
   const [isAuthBannerDismissed, setIsAuthBannerDismissed] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  // Subscribe to Supabase Auth session changes
+  useEffect(() => {
+    const unsubscribe = subscribeToSupabaseAuth((authUser) => {
+      if (authUser) {
+        setUser(authUser);
+        saveUserProfile(authUser);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const handleSyncCloud = async () => {
+    if (!user) return;
+    setIsSyncing(true);
+    try {
+      const { data: cloudData, hasCloudData, error } = await downloadUserDataFromCloud(user.id);
+      if (error) {
+        setAlertToast({
+          message: 'Cloud Sync Notice',
+          subtext: error,
+        });
+      } else if (hasCloudData && cloudData) {
+        if (cloudData.subjects?.length) {
+          setSubjects(cloudData.subjects);
+          saveSubjects(cloudData.subjects);
+        }
+        if (cloudData.studyLogs?.length) {
+          setStudyLogs(cloudData.studyLogs);
+          saveStudyLogs(cloudData.studyLogs);
+        }
+        if (cloudData.supplements?.length) {
+          setSupplements(cloudData.supplements);
+          saveSupplements(cloudData.supplements);
+        }
+        if (cloudData.supplementLogs && Object.keys(cloudData.supplementLogs).length > 0) {
+          setSupplementLogs(cloudData.supplementLogs);
+          saveSupplementLogs(cloudData.supplementLogs);
+        }
+        if (cloudData.notes?.length) {
+          setNotes(cloudData.notes);
+          saveNotes(cloudData.notes);
+        }
+        if (cloudData.reminders?.length) {
+          setReminders(cloudData.reminders);
+          saveReminders(cloudData.reminders);
+        }
+        if (cloudData.lifeFields?.length) {
+          setLifeFields(cloudData.lifeFields);
+          saveLifeFields(cloudData.lifeFields);
+        }
+        if (cloudData.fieldLogs?.length) {
+          setFieldLogs(cloudData.fieldLogs);
+          saveFieldLogs(cloudData.fieldLogs);
+        }
+        playChimeSound();
+        setAlertToast({
+          message: 'Cloud Sync Complete!',
+          subtext: 'Your study tracker is up to date with Supabase PostgreSQL.',
+        });
+      } else {
+        const uploadRes = await uploadUserDataToCloud(user.id, {
+          subjects,
+          studyLogs,
+          supplements,
+          supplementLogs,
+          notes,
+          reminders,
+          lifeFields,
+          fieldLogs,
+        });
+        if (uploadRes.success) {
+          playChimeSound();
+          setAlertToast({
+            message: 'Data Stored in Supabase!',
+            subtext: 'Your records were uploaded to the cloud database.',
+          });
+        }
+      }
+    } catch (err: unknown) {
+      console.error('Cloud sync error:', err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
 
   const handleLogin = (newUser: UserProfile) => {
     setUser(newUser);
@@ -123,11 +218,19 @@ export function App() {
     playChimeSound();
     setAlertToast({
       message: `Welcome, ${newUser.givenName || newUser.name}!`,
-      subtext: `Signed in with ${newUser.provider === 'google' ? 'Google OAuth' : 'Demo Profile'} (${newUser.email})`,
+      subtext: `Signed in with ${newUser.provider === 'google' ? 'Google OAuth' : 'Supabase'} (${newUser.email})`,
     });
+
+    // Auto-sync with cloud if Supabase is configured
+    if (isSupabaseConfigured()) {
+      setTimeout(() => {
+        handleSyncCloud();
+      }, 500);
+    }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await supabaseSignOut();
     setUser(null);
     clearUserProfile();
     playPingSound();
@@ -386,11 +489,14 @@ export function App() {
         user={user}
         onOpenAuth={() => setIsAuthModalOpen(true)}
         onLogout={handleLogout}
+        isSupabaseReady={isSupabaseConfigured()}
+        onSyncCloud={handleSyncCloud}
+        isSyncing={isSyncing}
       />
 
       {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Google Authentication Quick Banner */}
+        {/* Google & Supabase Database Quick Banner */}
         {!user && !isAuthBannerDismissed && (
           <div className="flex items-center justify-between p-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-indigo-500/10 border border-emerald-500/20 text-xs shadow-sm animate-in fade-in">
             <div className="flex items-center gap-3">
@@ -416,10 +522,10 @@ export function App() {
               </div>
               <div>
                 <span className="font-semibold text-slate-800 dark:text-slate-100">
-                  Google Authentication is available:
+                  Cloud Database & Sign-In:
                 </span>{' '}
                 <span className="text-slate-600 dark:text-slate-300">
-                  Sign in with your Google account to associate your study matrix, streaks, and vitamin checklist.
+                  Sign in with Google or Email to store and sync your study matrix, heatmaps, and notes with your Supabase PostgreSQL database.
                 </span>
               </div>
             </div>
@@ -428,7 +534,7 @@ export function App() {
                 onClick={() => setIsAuthModalOpen(true)}
                 className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm transition-all cursor-pointer"
               >
-                Sign In
+                Sign In / Setup DB
               </button>
               <button
                 onClick={() => setIsAuthBannerDismissed(true)}
@@ -682,6 +788,8 @@ export function App() {
         onLogin={handleLogin}
         onLogout={handleLogout}
         theme={theme}
+        onSyncCloud={handleSyncCloud}
+        isSyncing={isSyncing}
       />
 
       {/* Footer */}

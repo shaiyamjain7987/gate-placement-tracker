@@ -9,9 +9,16 @@ import {
   Sparkles,
   Settings,
   HelpCircle,
-  AlertCircle,
   Copy,
   Check,
+  Database,
+  Mail,
+  Lock,
+  User,
+  Cloud,
+  CloudCheck,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
 import { UserProfile } from '../types';
 import {
@@ -21,6 +28,15 @@ import {
   createProfileFromGoogleJwt,
   createDemoUserProfile,
 } from '../utils/auth';
+import {
+  getSupabaseConfig,
+  saveSupabaseConfig,
+  isSupabaseConfigured,
+  testSupabaseConnection,
+  supabaseSignInWithGoogle,
+  supabaseSignInWithEmail,
+  supabaseSignUpWithEmail,
+} from '../services/supabase';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -29,6 +45,8 @@ interface AuthModalProps {
   onLogin: (user: UserProfile) => void;
   onLogout: () => void;
   theme: 'dark' | 'light';
+  onSyncCloud?: () => Promise<void>;
+  isSyncing?: boolean;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -38,20 +56,52 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onLogin,
   onLogout,
   theme,
+  onSyncCloud,
+  isSyncing = false,
 }) => {
-  const [clientIdInput, setClientIdInput] = useState(() => getGoogleClientId());
-  const [activeTab, setActiveTab] = useState<'signin' | 'settings'>('signin');
-  const [isSavedNotice, setIsSavedNotice] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  // Navigation tabs
+  const [activeTab, setActiveTab] = useState<'signin' | 'database'>('signin');
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
 
-  // Quick Demo Login form state
+  // Supabase Configuration State
+  const initialConfig = getSupabaseConfig();
+  const [supabaseUrlInput, setSupabaseUrlInput] = useState(initialConfig.url);
+  const [supabaseAnonKeyInput, setSupabaseAnonKeyInput] = useState(initialConfig.anonKey);
+  const [clientIdInput, setClientIdInput] = useState(() => getGoogleClientId());
+
+  // Connection testing state
+  const [connectionStatus, setConnectionStatus] = useState<{
+    tested: boolean;
+    success: boolean;
+    message: string;
+    loading: boolean;
+  }>({
+    tested: false,
+    success: false,
+    message: '',
+    loading: false,
+  });
+
+  // Email/Password form state
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [emailAuthLoading, setEmailAuthLoading] = useState(false);
+  const [emailAuthError, setEmailAuthError] = useState<string | null>(null);
+  const [emailAuthSuccess, setEmailAuthSuccess] = useState<string | null>(null);
+
+  // Quick Demo form state
   const [customName, setCustomName] = useState('Shaiyam Jain');
   const [customEmail, setCustomEmail] = useState('shaiyamjain7987@gmail.com');
+
+  // UI state
+  const [isSavedNotice, setIsSavedNotice] = useState(false);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
   const [isGsiLoaded, setIsGsiLoaded] = useState(false);
 
   const googleButtonContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // Check if GSI is loaded
+  // Check if Google GSI is loaded
   useEffect(() => {
     const checkGsi = () => {
       if (typeof window !== 'undefined' && window.google?.accounts?.id) {
@@ -85,9 +135,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         },
       });
 
-      // Clear previous button content before rendering
       googleButtonContainerRef.current.innerHTML = '';
-
       window.google?.accounts.id.renderButton(googleButtonContainerRef.current, {
         type: 'standard',
         theme: theme === 'dark' ? 'filled_black' : 'outline',
@@ -95,7 +143,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         text: 'signin_with',
         shape: 'pill',
         logo_alignment: 'left',
-        width: 300,
+        width: 280,
       });
     } catch (err) {
       console.warn('Google Identity Services render error:', err);
@@ -105,15 +153,89 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   if (!isOpen) return null;
 
   const currentClientId = getGoogleClientId();
+  const supabaseReady = isSupabaseConfigured();
 
-  const handleSaveClientId = (e: React.FormEvent) => {
+  const handleSaveConfigs = (e: React.FormEvent) => {
     e.preventDefault();
+    saveSupabaseConfig(supabaseUrlInput, supabaseAnonKeyInput);
     saveGoogleClientId(clientIdInput);
     setIsSavedNotice(true);
     setTimeout(() => {
       setIsSavedNotice(false);
-      setActiveTab('signin');
-    }, 1500);
+    }, 2000);
+  };
+
+  const handleTestConnection = async () => {
+    // Save current values first
+    saveSupabaseConfig(supabaseUrlInput, supabaseAnonKeyInput);
+    setConnectionStatus({ tested: false, success: false, message: '', loading: true });
+    const res = await testSupabaseConnection();
+    setConnectionStatus({
+      tested: true,
+      success: res.success,
+      message: res.message,
+      loading: false,
+    });
+  };
+
+  const handleGoogleOAuthLogin = async () => {
+    if (supabaseReady) {
+      const { error } = await supabaseSignInWithGoogle();
+      if (error) {
+        setEmailAuthError(error.message);
+      }
+    } else if (currentClientId) {
+      // Trigger Google prompt if available
+      window.google?.accounts.id.prompt();
+    } else {
+      // Fallback demo login
+      handleQuickDemoLogin();
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setEmailAuthError(null);
+    setEmailAuthSuccess(null);
+
+    if (!supabaseReady) {
+      setEmailAuthError('Please configure your Supabase Project URL and Anon Key in Database Settings first.');
+      setActiveTab('database');
+      return;
+    }
+
+    if (!emailInput || !passwordInput) {
+      setEmailAuthError('Please provide both email and password.');
+      return;
+    }
+
+    setEmailAuthLoading(true);
+
+    if (authMode === 'signin') {
+      const { user: authedUser, error } = await supabaseSignInWithEmail(emailInput, passwordInput);
+      setEmailAuthLoading(false);
+      if (error) {
+        setEmailAuthError(error);
+      } else if (authedUser) {
+        onLogin(authedUser);
+        onClose();
+      }
+    } else {
+      const { user: authedUser, error, message } = await supabaseSignUpWithEmail(
+        emailInput,
+        passwordInput,
+        fullNameInput || emailInput.split('@')[0]
+      );
+      setEmailAuthLoading(false);
+      if (error) {
+        setEmailAuthError(error);
+      } else if (message) {
+        setEmailAuthSuccess(message);
+      } else if (authedUser) {
+        onLogin(authedUser);
+        onClose();
+      }
+    }
   };
 
   const handleQuickDemoLogin = () => {
@@ -122,10 +244,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onClose();
   };
 
-  const handleCopyOrigin = (url: string) => {
-    navigator.clipboard.writeText(url);
-    setCopiedUrl(url);
-    setTimeout(() => setCopiedUrl(null), 2000);
+  const handleCopy = (text: string, label: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedText(label);
+    setTimeout(() => setCopiedText(null), 2000);
   };
 
   return (
@@ -134,47 +256,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/60 dark:bg-slate-900/60">
           <div className="flex items-center gap-2.5">
-            {/* Google Logo SVG */}
-            <div className="w-8 h-8 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shadow-sm">
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.34 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
-                />
-              </svg>
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white flex items-center justify-center shadow-md">
+              <Database className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                {user ? 'Google Account Profile' : 'Google Authentication'}
+                {user ? 'Account & Database Sync' : 'Sign In & Cloud Database'}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {user ? 'Manage your active study profile' : 'Sign in to sync your study matrix and heatmaps'}
+                {supabaseReady
+                  ? 'Connected to Supabase PostgreSQL'
+                  : 'PostgreSQL database & multi-provider authentication'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
-            {!user && (
-              <button
-                onClick={() => setActiveTab(activeTab === 'signin' ? 'settings' : 'signin')}
-                className="p-2 rounded-xl text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                title="Google OAuth Settings"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-            )}
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setActiveTab(activeTab === 'signin' ? 'database' : 'signin')}
+              className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors ${
+                activeTab === 'database'
+                  ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                  : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Supabase Database Settings"
+            >
+              <Settings className="w-4 h-4" />
+              <span className="hidden sm:inline">DB Settings</span>
+            </button>
+
             <button
               onClick={onClose}
               className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
@@ -184,7 +294,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         </div>
 
-        {/* Content Body */}
+        {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-6">
           {user ? (
             /* ================= LOGGED IN VIEW ================= */
@@ -215,44 +325,48 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       {user.name}
                     </h3>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                      {user.provider === 'google' ? 'Google OAuth 2.0' : 'Demo Profile'}
+                      {user.provider === 'google' ? 'Google OAuth' : 'Supabase User'}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
                     {user.email}
                   </p>
                   <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
-                    Signed in: {new Date(user.signedInAt).toLocaleDateString()} at{' '}
-                    {new Date(user.signedInAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    User ID: <span className="font-mono">{user.id.slice(0, 12)}...</span>
                   </p>
                 </div>
               </div>
 
-              {/* Status & Sync Benefits */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Profile Active
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Heatmaps & notes tied to this account
-                    </div>
+              {/* Cloud Sync Status Card */}
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Cloud className="w-4 h-4 text-emerald-500" />
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      Cloud Database Sync
+                    </span>
                   </div>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300">
+                    {supabaseReady ? 'Supabase Active' : 'Local Cache Active'}
+                  </span>
                 </div>
 
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 flex items-start gap-2.5">
-                  <Sparkles className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Personalized Stats
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Streaks and study hours tracked
-                    </div>
-                  </div>
-                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {supabaseReady
+                    ? 'Your study logs, subjects, notes, supplements, and life field hours sync directly to your Supabase PostgreSQL tables with Row-Level Security.'
+                    : 'Connect your Supabase project in the DB Settings tab to persist your data to a cloud PostgreSQL database.'}
+                </p>
+
+                {onSyncCloud && (
+                  <button
+                    onClick={onSyncCloud}
+                    disabled={isSyncing || !supabaseReady}
+                    className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                    <span>{isSyncing ? 'Syncing with Supabase...' : 'Sync Data to Cloud Now'}</span>
+                  </button>
+                )}
               </div>
 
               {/* Actions */}
@@ -270,140 +384,207 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                 <button
                   onClick={() => {
-                    onLogout();
-                    setActiveTab('signin');
+                    setActiveTab('database');
                   }}
-                  className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors cursor-pointer"
+                  className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                 >
-                  Switch Account
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>DB Settings</span>
                 </button>
               </div>
             </div>
           ) : activeTab === 'signin' ? (
-            /* ================= SIGN IN TAB ================= */
-            <div className="space-y-6">
-              {/* Feature Highlights */}
-              <div className="rounded-2xl bg-gradient-to-br from-emerald-500/10 via-cyan-500/5 to-transparent border border-emerald-500/20 p-4">
-                <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 mb-1">
-                  <Sparkles className="w-4 h-4" />
-                  <span>Why Sign In?</span>
-                </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Sign in with your Google account to associate your daily LeetCode activity matrix, GATE/Placement subject logs, vitamin checklist, and notes with your identity.
-                </p>
+            /* ================= SIGN IN / SIGN UP TAB ================= */
+            <div className="space-y-5">
+              {/* Auth Mode Toggle (Sign In vs Sign Up) */}
+              <div className="flex p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setEmailAuthError(null);
+                  }}
+                  className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    authMode === 'signin'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signup');
+                    setEmailAuthError(null);
+                  }}
+                  className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                    authMode === 'signup'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Create Account
+                </button>
               </div>
 
-              {/* Section 1: Official Google Button */}
-              <div className="flex flex-col items-center justify-center p-6 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-4">
-                <div className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-center">
-                  Official Google Sign-In
-                </div>
+              {/* Google 1-Click Sign-In */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={handleGoogleOAuthLogin}
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-3 transition-all cursor-pointer shadow-xs"
+                >
+                  {/* Google Multicolor SVG */}
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.34 24 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </button>
 
-                {/* Google Button Container */}
-                <div ref={googleButtonContainerRef} className="min-h-[44px] flex items-center justify-center">
-                  {!currentClientId && (
-                    <div className="text-center p-3">
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
-                        No Google OAuth Client ID configured yet.
-                      </p>
-                      <button
-                        onClick={() => setActiveTab('settings')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer shadow-sm"
-                      >
-                        <Key className="w-3.5 h-3.5" />
-                        <span>Configure Client ID in 2 Mins</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {currentClientId && (
-                  <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center">
-                    Using OAuth Client: <span className="font-mono text-emerald-600 dark:text-emerald-400">{currentClientId.slice(0, 15)}...</span>
-                  </p>
-                )}
+                {/* Google GSI container fallback */}
+                <div ref={googleButtonContainerRef} className="flex justify-center" />
               </div>
 
-              {/* Section 2: Quick Demo Sign-In (for instant testing without setup) */}
-              <div className="space-y-3 pt-2">
-                <div className="relative flex py-1 items-center">
-                  <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
-                  <span className="flex-shrink mx-3 text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                    Instant Preview Mode
-                  </span>
-                  <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
-                </div>
+              {/* Divider */}
+              <div className="relative flex py-1 items-center">
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+                <span className="flex-shrink mx-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Or with Email & Password
+                </span>
+                <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+              </div>
 
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 space-y-3">
-                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                    Test the complete logged-in experience immediately without Google Cloud Console:
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        Display Name
-                      </label>
+              {/* Email & Password Form */}
+              <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+                {authMode === 'signup' && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                      Full Name
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                       <input
                         type="text"
-                        value={customName}
-                        onChange={(e) => setCustomName(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        placeholder="Your Name"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        Google Email
-                      </label>
-                      <input
-                        type="email"
-                        value={customEmail}
-                        onChange={(e) => setCustomEmail(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                        placeholder="you@gmail.com"
+                        value={fullNameInput}
+                        onChange={(e) => setFullNameInput(e.target.value)}
+                        placeholder="Shaiyam Jain"
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                   </div>
+                )}
 
-                  <button
-                    onClick={handleQuickDemoLogin}
-                    className="w-full py-2 px-3 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-sm"
-                  >
-                    {/* Multi-color Google G icon */}
-                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.34 24 12 24z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
-                      />
-                    </svg>
-                    <span>Instant Sign-In with Demo Google Account</span>
-                  </button>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Email Address
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="email"
+                      required
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder="student@gmail.com"
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
                 </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {emailAuthError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 text-xs flex items-start gap-2 animate-in fade-in">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{emailAuthError}</span>
+                  </div>
+                )}
+
+                {emailAuthSuccess && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs flex items-start gap-2 animate-in fade-in">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{emailAuthSuccess}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={emailAuthLoading}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-all shadow-md cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {emailAuthLoading ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>{authMode === 'signin' ? 'Signing In...' : 'Creating Account...'}</span>
+                    </>
+                  ) : (
+                    <span>{authMode === 'signin' ? 'Sign In to Account' : 'Create Supabase Account'}</span>
+                  )}
+                </button>
+              </form>
+
+              {/* Instant Demo Preview Option */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                    Instant Demo Mode
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Test the app locally without database credentials
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleQuickDemoLogin}
+                  className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-200 text-xs font-bold shrink-0 transition-colors cursor-pointer"
+                >
+                  Quick Enter
+                </button>
               </div>
             </div>
           ) : (
-            /* ================= SETTINGS TAB (OAuth Config) ================= */
+            /* ================= DATABASE & SUPABASE SETTINGS TAB ================= */
             <div className="space-y-5">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Google OAuth 2.0 Credentials
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <Database className="w-4 h-4 text-emerald-500" />
+                    <span>Supabase PostgreSQL Settings</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Connect your own Google Cloud Client ID for genuine 1-click Google Sign-In
+                    Connect your free Supabase cloud database to persist all data
                   </p>
                 </div>
                 <button
@@ -414,11 +595,37 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
               </div>
 
-              {/* Form */}
-              <form onSubmit={handleSaveClientId} className="space-y-3">
+              {/* Supabase Config Form */}
+              <form onSubmit={handleSaveConfigs} className="space-y-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Google Client ID (Web Application)
+                    Supabase Project URL
+                  </label>
+                  <input
+                    type="url"
+                    value={supabaseUrlInput}
+                    onChange={(e) => setSupabaseUrlInput(e.target.value)}
+                    placeholder="https://xyzcompany.supabase.co"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Supabase Anon Public API Key
+                  </label>
+                  <input
+                    type="text"
+                    value={supabaseAnonKeyInput}
+                    onChange={(e) => setSupabaseAnonKeyInput(e.target.value)}
+                    placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Google OAuth Client ID (Optional)
                   </label>
                   <input
                     type="text"
@@ -427,76 +634,113 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     placeholder="e.g. 123456789-abcdef.apps.googleusercontent.com"
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
-                  <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
-                    Saved in your browser or set as <code className="text-emerald-600 dark:text-emerald-400">VITE_GOOGLE_CLIENT_ID</code> in <code className="text-emerald-600 dark:text-emerald-400">.env</code>.
-                  </p>
                 </div>
 
-                <div className="flex items-center justify-between">
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-1.5"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Save & Apply Client ID</span>
-                  </button>
+                <div className="flex items-center justify-between pt-1">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shadow-md cursor-pointer flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Save Config</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleTestConnection}
+                      disabled={connectionStatus.loading || !supabaseUrlInput}
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${connectionStatus.loading ? 'animate-spin' : ''}`} />
+                      <span>Test Connection</span>
+                    </button>
+                  </div>
 
                   {isSavedNotice && (
                     <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1 animate-in fade-in">
-                      <Check className="w-3.5 h-3.5" /> Saved successfully!
+                      <Check className="w-3.5 h-3.5" /> Saved!
                     </span>
                   )}
                 </div>
+
+                {connectionStatus.tested && (
+                  <div
+                    className={`p-3 rounded-xl text-xs flex items-start gap-2 animate-in fade-in ${
+                      connectionStatus.success
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 text-rose-800 dark:text-rose-300'
+                    }`}
+                  >
+                    {connectionStatus.success ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                    )}
+                    <span>{connectionStatus.message}</span>
+                  </div>
+                )}
               </form>
 
-              {/* Step-by-step Setup Guide */}
+              {/* Step-by-Step Supabase Setup Guide */}
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-3">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
-                  <HelpCircle className="w-4 h-4 text-emerald-500" />
-                  <span>How to get a Free Google Client ID (2 Minutes):</span>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+                    <HelpCircle className="w-4 h-4 text-emerald-500" />
+                    <span>How to Setup Your Free Supabase Database:</span>
+                  </div>
+
+                  <a
+                    href="https://supabase.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold underline inline-flex items-center gap-1"
+                  >
+                    Open Supabase
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
 
                 <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2 list-decimal list-inside leading-relaxed">
                   <li>
-                    Go to{' '}
+                    Create a free account and project at{' '}
                     <a
-                      href="https://console.cloud.google.com/apis/credentials"
+                      href="https://supabase.com"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-emerald-600 dark:text-emerald-400 font-semibold underline inline-flex items-center gap-0.5"
+                      className="text-emerald-600 dark:text-emerald-400 font-semibold"
                     >
-                      Google Cloud Console Credentials
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
+                      supabase.com
+                    </a>.
                   </li>
-                  <li>Click <strong>Create Credentials</strong> &rarr; <strong>OAuth client ID</strong>.</li>
-                  <li>Application type: select <strong>Web application</strong>.</li>
                   <li>
-                    Under <strong>Authorized JavaScript origins</strong>, add:
-                    <div className="mt-1.5 space-y-1">
-                      {['http://localhost:5173', 'http://localhost'].map((url) => (
-                        <div
-                          key={url}
-                          className="flex items-center justify-between px-2.5 py-1 rounded bg-slate-200/60 dark:bg-slate-900 font-mono text-[11px] text-slate-800 dark:text-slate-200"
-                        >
-                          <span>{url}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyOrigin(url)}
-                            className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 ml-2"
-                            title="Copy to clipboard"
-                          >
-                            {copiedUrl === url ? (
-                              <Check className="w-3 h-3 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-                      ))}
+                    Navigate to <strong>SQL Editor</strong> &rarr; <strong>New Query</strong>.
+                  </li>
+                  <li>
+                    Paste the contents of{' '}
+                    <code className="text-emerald-600 dark:text-emerald-400 font-mono">
+                      supabase_schema.sql
+                    </code>{' '}
+                    (in project root) and click <strong>RUN</strong>.
+                    <div className="mt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('supabase_schema.sql', 'schema')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-200/80 dark:bg-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors"
+                      >
+                        {copiedText === 'schema' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                        <span>Schema file is located at ./supabase_schema.sql</span>
+                      </button>
                     </div>
                   </li>
-                  <li>Click <strong>Create</strong> and copy the <strong>Client ID</strong> into the input above!</li>
+                  <li>
+                    Go to <strong>Project Settings</strong> &rarr; <strong>API</strong> and copy:
+                    <ul className="list-disc list-inside pl-4 mt-1 space-y-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <li>Project URL</li>
+                      <li>anon / public Key</li>
+                    </ul>
+                  </li>
+                  <li>Paste them in the fields above and click <strong>Save Config</strong>!</li>
                 </ol>
               </div>
             </div>

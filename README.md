@@ -54,14 +54,19 @@ Broaden your worldview beyond engineering with dedicated tracking for 7 core lif
 ### 7. ☀️🌙 Dark & Light Mode Toggle
 - Instant theme toggle in the top navbar with persistent `localStorage` preference.
 
-### 8. 🔐 Google Authentication (OAuth 2.0 & Identity Services)
-- **Official Google Sign-In**: Powered by Google Identity Services (GSI) for seamless 1-click Google OAuth login.
-- **Account Profile & Status**: Displays Google avatar, full name, email, and active sync badge in the top navbar.
-- **Quick Demo Sign-In**: Instant preview mode to test the authenticated experience without needing cloud credentials.
-- **Flexible OAuth Configuration**: Provide your `VITE_GOOGLE_CLIENT_ID` via `.env` or paste it directly in the in-app Google OAuth Settings modal.
+### 8. 🗄️ Supabase Cloud Database & Authentication System
+- **PostgreSQL Database Storage**: Seamlessly stores and syncs all study logs, subjects, notes, supplements, and life field logs.
+- **Row-Level Security (RLS)**: PostgreSQL RLS policies ensure each student's data is isolated and protected.
+- **Multi-Provider Sign-In**:
+  - **Google OAuth 2.0 / One-Tap**
+  - **Email & Password Authentication** (Sign In & Sign Up with confirmation)
+  - **Instant Demo Mode** (Test immediately without cloud setup)
+- **Live Cloud Sync**: Two-way sync engine ([cloudSync.ts](file:///C:/Users/tasuj/.gemini/antigravity/scratch/gate-placement-tracker/src/services/cloudSync.ts)) with automatic conflict resolution, offline fallback, and manual sync button.
+- **In-App Database Settings & Connection Tester**: Enter your Supabase Project URL and anon key right inside the UI with real-time connectivity testing.
+- **Ready-to-Run SQL Schema**: Pre-configured migration script in [supabase_schema.sql](file:///C:/Users/tasuj/.gemini/antigravity/scratch/gate-placement-tracker/supabase_schema.sql).
 
 ### 9. 💾 Local Persistence & Data Portability
-- Automatic `localStorage` saving.
+- Automatic `localStorage` saving with instant offline fallback.
 - **Export Backup (JSON)** & **Import Backup (JSON)**.
 - Clean start with 0 hours, with optional "Load Demo Data (Preview)" anytime.
 
